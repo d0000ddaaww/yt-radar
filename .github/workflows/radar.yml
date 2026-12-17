@@ -28,9 +28,9 @@ jobs:
 
       - name: Run radar
         env:
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          YOUTUBE_API_KEY: ${{ secrets.YT_API }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT }}
         run: python radar.py
 
       - name: Save SQLite state
