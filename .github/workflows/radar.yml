@@ -31,6 +31,9 @@ jobs:
           YOUTUBE_API_KEY: ${{ secrets.YT_API }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT }}
+          MIN_VIEWS: "30000"
+          OUTLIER_MULT: "3.5"
+          MIN_DELTA: "10000"
         run: python radar.py
 
       - name: Save SQLite state
