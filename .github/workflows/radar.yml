@@ -37,14 +37,10 @@ jobs:
           DIGEST_HOURS: "13,21"
         run: python radar.py
 
-      - name: Save SQLite state
+     - name: Save SQLite state
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ -f data/radar.db ]; then
-            git add data/radar.db
-          fi
-          if [ -f data/clip_queue.json ]; then
-            git add data/clip_queue.json
-          fi
+          if [ -f data/radar.db ]; then git add data/radar.db; fi
+          if [ -f data/clip_queue.json ]; then git add data/clip_queue.json; fi
           git diff --staged --quiet || (git commit -m "chore: update radar db [skip ci]" && git push)
