@@ -31,8 +31,8 @@ jobs:
           YOUTUBE_API_KEY: ${{ secrets.YT_API }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT }}
-          MIN_VIEWS: "30000"
-          OUTLIER_MULT: "3.5"
+          MIN_VIEWS: "20000"
+          OUTLIER_MULT: "3.0"
           MIN_DELTA: "10000"
           DIGEST_HOURS: "13,21"
         run: python radar.py
