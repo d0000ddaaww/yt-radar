@@ -23,6 +23,7 @@ TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 
 DB_PATH = os.environ.get("DB_PATH", "data/radar.db")
+QUEUE_PATH = os.environ.get("QUEUE_PATH", "data/clip_queue.json")
 CHANNELS_FILE = os.environ.get("CHANNELS_FILE", "channels.txt")
 
 # Пороги качества (отсекаем Shorts и мелкий шум)
@@ -38,10 +39,10 @@ CLUSTER_MAX_AGE_H = float(os.environ.get("CLUSTER_MAX_AGE_H", "30"))
 CLUSTER_MIN_VIEWS = int(os.environ.get("CLUSTER_MIN_VIEWS", "15000"))
 CLUSTER_MIN_CHANNELS = int(os.environ.get("CLUSTER_MIN_CHANNELS", "2"))
 
-# Режим сводки: по умолчанию в 13:00 и 20:00 по времени Казахстана (UTC+5)
+# Режим сводки: по умолчанию в 13:00 и 21:00 по времени Казахстана (UTC+5)
 TZ_OFFSET_HOURS = int(os.environ.get("TZ_OFFSET_HOURS", "5"))
-_raw_hours = [int(h.strip()) for h in os.environ.get("DIGEST_HOURS", "13,20").split(",") if h.strip().isdigit()]
-DIGEST_HOURS = sorted({h for h in _raw_hours if 0 <= h <= 23}) or [13, 20]
+_raw_hours = [int(h.strip()) for h in os.environ.get("DIGEST_HOURS", "13,21").split(",") if h.strip().isdigit()]
+DIGEST_HOURS = sorted({h for h in _raw_hours if 0 <= h <= 23}) or [13, 21]
 DIGEST_WINDOW_HOURS = int(os.environ.get("DIGEST_WINDOW_HOURS", "3"))
 DIGEST_TOP_N = int(os.environ.get("DIGEST_TOP_N", "3"))
 
@@ -163,6 +164,53 @@ def split_message(text: str, limit: int = 3900) -> list[str]:
     if buf.strip():
         chunks.append(buf.strip())
     return chunks
+
+
+def enqueue_top_clip(picked: list[dict], slot_key: str) -> dict | None:
+    """Кладёт в data/clip_queue.json самое вирусное видео из сводки (без дублей)."""
+    if not picked:
+        return None
+
+    parent = os.path.dirname(QUEUE_PATH)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    queue: list[dict] = []
+    if os.path.exists(QUEUE_PATH):
+        try:
+            with open(QUEUE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                queue = data
+        except Exception:
+            queue = []
+
+    queued_ids = {str(item.get("video_id") or "").strip() for item in queue}
+    chosen = next(
+        (it for it in picked if str(it.get("video_id") or "").strip() not in queued_ids),
+        None,
+    )
+    if chosen is None:
+        return None
+
+    vid = str(chosen["video_id"]).strip()
+    parts = slot_key.rsplit("-", 1)
+    slot_label = f"{parts[0]} {parts[1]}:00" if len(parts) == 2 else slot_key
+
+    entry = {
+        "video_id": vid,
+        "url": f"https://www.youtube.com/watch?v={vid}",
+        "title": str(chosen.get("title") or "").strip(),
+        "channel": str(chosen.get("ch_title") or "").strip(),
+        "slot": slot_label,
+        "score": round(float(chosen.get("score") or 0.0), 2),
+        "views": int(chosen.get("views") or 0),
+        "ratio": round(float(chosen["ratio"]), 2) if chosen.get("ratio") is not None else None,
+    }
+    queue.append(entry)
+    with open(QUEUE_PATH, "w", encoding="utf-8") as f:
+        json.dump(queue[-30:], f, ensure_ascii=False, indent=2)
+    return entry
 
 
 def init_db() -> sqlite3.Connection:
@@ -625,13 +673,13 @@ def detect_clusters(
     return blocks, used_vids
 
 
-def build_digest_message(
+def build_digest(
     conn: sqlite3.Connection,
     now: int,
     header: str,
     mark_sent: bool = True,
     limit: int = DIGEST_TOP_N,
-) -> str:
+) -> tuple[str, list[dict]]:
     rows = conn.execute(
         """
         SELECT v.video_id, v.channel_id, v.title, v.published_ts, v.duration_sec,
@@ -755,7 +803,7 @@ def build_digest_message(
             break
 
     if not picked and not cluster_blocks:
-        return ""
+        return "", []
 
     lines = [header, ""]
     for idx, it in enumerate(picked, 1):
@@ -775,7 +823,18 @@ def build_digest_message(
             lines.append("")
         lines.append("\n\n".join(cluster_blocks))
 
-    return "\n".join(lines).strip()
+    return "\n".join(lines).strip(), picked
+
+
+def build_digest_message(
+    conn: sqlite3.Connection,
+    now: int,
+    header: str,
+    mark_sent: bool = True,
+    limit: int = DIGEST_TOP_N,
+) -> str:
+    msg, _ = build_digest(conn, now, header, mark_sent=mark_sent, limit=limit)
+    return msg
 
 
 def get_due_digest_slot(now: int) -> tuple[str, str] | None:
@@ -995,17 +1054,25 @@ def run_once() -> None:
         if due:
             slot_key, label = due
             if kv_get(conn, "last_digest_slot", "") != slot_key:
-                digest_msg = build_digest_message(
+                digest_msg, picked = build_digest(
                     conn,
                     now,
                     header=f"🔥 <b>Сводка за {label}</b>",
                     mark_sent=True,
                 )
+                queued_item = enqueue_top_clip(picked, slot_key) if picked else None
                 kv_set(conn, "last_digest_slot", slot_key)
                 if digest_msg:
+                    if queued_item:
+                        digest_msg += (
+                            f"\n\n🎬 <b>В очередь на монтаж:</b> "
+                            f"<a href=\"https://youtu.be/{queued_item['video_id']}\">"
+                            f"{html.escape(queued_item['title'])}</a>"
+                        )
                     tg_send(digest_msg, disable_preview=True)
                     sent_digest = True
-                    print(f"[INFO] Отправлена сводка {slot_key}")
+                    extra = f" (в очереди: {queued_item['video_id']})" if queued_item else ""
+                    print(f"[INFO] Отправлена сводка {slot_key}{extra}")
                 else:
                     print(f"[INFO] Сводка {slot_key} пуста — ничего не отправлено.")
 
