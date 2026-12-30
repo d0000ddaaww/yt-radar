@@ -44,6 +44,7 @@ TZ_OFFSET_HOURS = int(os.environ.get("TZ_OFFSET_HOURS", "5"))
 _raw_hours = [int(h.strip()) for h in os.environ.get("DIGEST_HOURS", "13,21").split(",") if h.strip().isdigit()]
 DIGEST_HOURS = sorted({h for h in _raw_hours if 0 <= h <= 23}) or [13, 21]
 DIGEST_WINDOW_HOURS = int(os.environ.get("DIGEST_WINDOW_HOURS", "3"))
+DIGEST_EARLY_MIN = int(os.environ.get("DIGEST_EARLY_MIN", "15"))
 DIGEST_TOP_N = int(os.environ.get("DIGEST_TOP_N", "3"))
 
 # 0 = строго тихо между сводками. Поставь например "6.0", если нужны мгновенные алерты на мегахиты.
@@ -691,9 +692,9 @@ def build_digest(
           AND s.ts = (SELECT MAX(ts) FROM snapshots s2 WHERE s2.video_id = v.video_id)
         WHERE v.published_ts >= ?
           AND v.duration_sec >= ?
-          AND s.views >= ?
+          AND s.views > 0
         """,
-        (now - int(MAX_AGE_H * 3600), MIN_DURATION_SEC, min(MIN_VIEWS, CLUSTER_MIN_VIEWS)),
+        (now - int(MAX_AGE_H * 3600), MIN_DURATION_SEC),
     ).fetchall()
 
     cluster_candidates = [
@@ -716,8 +717,6 @@ def build_digest(
         vid = r["video_id"]
         cid = r["channel_id"]
         views = r["curr_views"]
-        if views < MIN_VIEWS:
-            continue
         if mark_sent and not should_alert(conn, vid, "digest", views, factor=2.0):
             continue
 
@@ -744,20 +743,6 @@ def build_digest(
             vph = avg_vph
 
         ratio = (views / max(med, 1000.0)) if med is not None else None
-        if med is not None:
-            if med >= 1_000_000:
-                is_hot = ratio >= 1.2
-            else:
-                is_hot = (
-                    ratio >= 1.4
-                    or vph >= max(med / 8.0, 5000.0)
-                    or (delta >= MIN_DELTA and age_h <= 12)
-                )
-        else:
-            is_hot = views >= MIN_VIEWS * 2 and vph >= 5000.0
-
-        if not is_hot and vid not in cluster_vids:
-            continue
 
         ratio_score = min(ratio, 6.0) if ratio is not None else 1.5
         speed_score = math.log10(max(vph, 100.0))
@@ -839,8 +824,11 @@ def build_digest_message(
 
 def get_due_digest_slot(now: int) -> tuple[str, str] | None:
     local_dt = datetime.fromtimestamp(now, tz=timezone(timedelta(hours=TZ_OFFSET_HOURS)))
+    total_min = local_dt.hour * 60 + local_dt.minute
     for h in DIGEST_HOURS:
-        if h <= local_dt.hour < h + DIGEST_WINDOW_HOURS:
+        start_min = h * 60 - DIGEST_EARLY_MIN
+        end_min = (h + DIGEST_WINDOW_HOURS) * 60
+        if start_min <= total_min < end_min:
             slot_key = f"{local_dt.strftime('%Y-%m-%d')}-{h:02d}"
             label = f"{h:02d}:00 ({local_dt.strftime('%d.%m')})"
             return slot_key, label
@@ -948,7 +936,7 @@ def handle_tg_commands(conn: sqlite3.Connection, now: int) -> None:
                 header=f"🔥 <b>Сейчас в топе (свежие до {MAX_AGE_H:.0f} ч):</b>",
                 mark_sent=False,
             )
-            tg_send(msg_txt or "Пока нет свежих роликов выше порогов.")
+            tg_send(msg_txt or "Пока нет свежих роликов.")
         elif text.startswith("/digest"):
             msg_txt = build_digest_message(
                 conn,
@@ -957,7 +945,7 @@ def handle_tg_commands(conn: sqlite3.Connection, now: int) -> None:
                 mark_sent=True,
             )
             conn.commit()
-            tg_send(msg_txt or "Пока ничего нового выше порогов — загляни позже.")
+            tg_send(msg_txt or "Пока нет свежих роликов — загляни позже.")
 
     kv_set(conn, "tg_offset", str(max_id + 1))
     conn.commit()
