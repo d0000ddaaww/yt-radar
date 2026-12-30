@@ -3,6 +3,8 @@ name: YouTube Hype Radar
 on:
   schedule:
     - cron: "17,47 * * * *"
+    - cron: "50 7 * * *"
+    - cron: "50 15 * * *"
   workflow_dispatch:
 
 permissions:
@@ -31,9 +33,9 @@ jobs:
           YOUTUBE_API_KEY: ${{ secrets.YT_API }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT }}
-          MIN_VIEWS: "20000"
-          OUTLIER_MULT: "3.0"
-          MIN_DELTA: "10000"
+          MIN_VIEWS: "0"
+          OUTLIER_MULT: "1.0"
+          MIN_DELTA: "0"
           DIGEST_HOURS: "13,21"
         run: python radar.py
 
